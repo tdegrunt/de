@@ -89,9 +89,9 @@ usage_commands() {
                      <database> picks another one from database.yml than
                      primary. --print prints the URL.
   procs [--here] [<mprocs options>]
-                     Run the processes from Procfile.dev in mprocs on this
-                     machine, each through bin/de exec, starting the
-                     environment first if needed. In an Orca terminal in a
+                     Run the processes from Procfile.dev in mprocs (dekit
+                     mprocs, else mprocs) on this machine, each through
+                     bin/de exec, starting the environment first if needed. In an Orca terminal in a
                      new tab of this checkout's worktree, "procs", unless
                      --here.
   start [<mprocs options>]
@@ -1201,7 +1201,13 @@ procs_in_orca_tab() {
 cmd_procs() {
   local procfile="" file config status=0 here=false
   if [ "${1:-}" = --here ]; then here=true; shift; fi
-  command -v mprocs >/dev/null 2>&1 || die "bin/de procs needs mprocs: brew install mprocs"
+  # dekit is the next version of mprocs, with its CLI as `dekit mprocs`
+  local mprocs=(mprocs)
+  if command -v dekit >/dev/null 2>&1; then
+    mprocs=(dekit mprocs)
+  else
+    command -v mprocs >/dev/null 2>&1 || die "bin/de procs needs dekit: brew install dekit"
+  fi
   for file in Procfile.dev Procfile; do
     if [ -f "$ENV_PATH/$file" ]; then procfile="$file"; break; fi
   done
@@ -1232,7 +1238,7 @@ cmd_procs() {
         | from_entries)
     }' "$ENV_PATH/$procfile" > "$config"
   log "Running $procfile in mprocs"
-  mprocs --config "$config" "$@" || status=$?
+  "${mprocs[@]}" --config "$config" "$@" || status=$?
   rm -rf "$(dirname "$config")"
   procs_stop_leftovers
   return "$status"

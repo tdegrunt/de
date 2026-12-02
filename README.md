@@ -37,7 +37,7 @@ start with `de up`.
 | `de up` | Create or start this checkout's environment. `--rebuild` after changing `.devcontainer/` |
 | `de exec <cmd>` | Run a command in it, e.g. `de exec bin/rails test` |
 | `de kamal <args>` | Run Kamal in it (`bin/kamal`, else the Gemfile's, else `kamal`), e.g. `de kamal deploy -d staging`, with a Docker config of its own |
-| `de procs` | Run the processes from `Procfile.dev` in [mprocs](https://github.com/pvolok/mprocs), each in the container |
+| `de procs` | Run the processes from `Procfile.dev` in [dekit](https://dekit.run)'s mprocs, each in the container |
 | `de code [checkout]` | Open a checkout in VS Code inside its devcontainer (`CODE=cursor` for another editor) |
 | `de start` | `de code`, then `de procs` |
 | `de site [subdomain]` | Open the app in a browser |
