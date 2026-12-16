@@ -44,7 +44,7 @@ start with `de up`.
 | `de db [database]` | Open the database in your database app, e.g. TablePlus, as `config/database.yml` connects to it |
 | `de status` | Name, kind, containers, health and URLs |
 | `de down` | Remove an ephemeral environment, or stop a persistent one (`main`, `develop`, …) keeping its data |
-| `de prune` | Remove environments whose worktree or branch is gone |
+| `de prune` | Remove environments whose worktree or branch is gone, or whose checkout is on another branch now (`de up` removes the first kind itself). `--all` for every repository's |
 | `de init [repo]` | Set up a repository |
 | `de update [repo]` | Update a repository's `bin/de` |
 | `de upgrade` | Update de itself |

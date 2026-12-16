@@ -104,8 +104,11 @@ usage_commands() {
                      Remove an ephemeral environment with its data. A
                      persistent one is only stopped, unless
                      --destroy-persistent is given and its name confirmed.
-  prune [--yes]      Remove ephemeral environments whose worktree or branch
-                     is gone. --yes skips the confirmation.
+  prune [--all] [--yes]
+                     Remove ephemeral environments whose worktree or branch
+                     is gone, or whose checkout is on another branch now
+                     (bin/de up removes the first kind itself). --all for
+                     every repository's. --yes skips the confirmation.
 EOF
 }
 
@@ -333,7 +336,9 @@ env_label() {
 
 # Prints the names of this repository's environments of a kind, one per line
 env_list() {
-  local kind_filter="label=dev.env.kind=$1" repo_filter="label=dev.env.gitdir=$ENV_GIT_COMMON_DIR"
+  local kind_filter="label=dev.env.kind=$1" repo_filter="label=dev.env.kind"
+  # Of this repository, unless all
+  [ "${2:-}" = all ] || repo_filter="label=dev.env.gitdir=$ENV_GIT_COMMON_DIR"
   {
     docker container ls -a --filter "$kind_filter" --filter "$repo_filter" --format '{{.Label "dev.env.name"}}'
     docker volume ls --filter "$kind_filter" --filter "$repo_filter" --format '{{.Label "dev.env.name"}}'
@@ -884,6 +889,8 @@ cmd_up() {
     die "$ENV_NAME already belongs to $other, remove that environment first"
   fi
 
+  prune_auto
+
   # Worktree .git files point to the main repository by relative path, so the
   # link also resolves inside the container
   if [ "$(git -C "$ENV_PATH" config --get worktree.useRelativePaths || true)" != true ]; then
@@ -1316,55 +1323,97 @@ cmd_down() {
   log "Removed $ENV_NAME"
 }
 
-cmd_prune() {
-  local yes=false arg name path branch reason answer orphans=()
-  for arg in "$@"; do
-    case "$arg" in
-      --yes | -y) yes=true ;;
-      *) die "usage: bin/de prune [--yes]" ;;
-    esac
-  done
-
-  log "Looking for ephemeral environments of $ENV_GIT_COMMON_DIR"
-  for name in $(env_list ephemeral); do
+# Finds the ephemeral environments of this repository (or with all, of every
+# repository) that nothing uses any more, printing each with the reason.
+# PRUNE_GONE: their checkout or branch is gone, so nothing can use them again.
+# PRUNE_MOVED: their checkout is on another branch now, and may come back.
+prune_find() {
+  local scope="${1:-}" name dir branch reason
+  PRUNE_GONE=()
+  PRUNE_MOVED=()
+  for name in $(env_list ephemeral "$scope"); do
     if env_is_persistent "$name"; then
       warn "$name has persistent resources, skipping"
       continue
     fi
 
-    path="$(env_label "$name" dev.env.path)"
+    dir="$(env_label "$name" dev.env.path)"
     branch="$(env_label "$name" dev.env.branch)"
     reason=""
-    if [ -z "$path" ] || [ ! -d "$path" ]; then
-      reason="checkout ${path:-?} no longer exists"
-    elif ! git -C "$path" rev-parse --git-dir >/dev/null 2>&1; then
-      reason="$path is no longer a git checkout"
-    elif [ -n "$branch" ] && ! git -C "$path" show-ref --verify --quiet "refs/heads/$branch"; then
+    if [ -z "$dir" ] || [ ! -d "$dir" ]; then
+      reason="checkout ${dir:-?} no longer exists"
+    elif ! git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+      reason="$dir is no longer a git checkout"
+    elif [ -n "$branch" ] && ! git -C "$dir" show-ref --verify --quiet "refs/heads/$branch"; then
       reason="branch $branch is gone"
-    elif [ "$(env_name_for "$path")" != "$name" ]; then
-      reason="$path is now on another branch"
     fi
 
     if [ -n "$reason" ]; then
-      orphans+=("$name")
-      printf '  %-50s %s\n' "$name" "$reason"
+      PRUNE_GONE+=("$name")
+    elif [ "$(git -C "$dir" symbolic-ref --short -q HEAD || true)" != "$branch" ]; then
+      # By label, as another repository names its environments by its own
+      # env.conf
+      reason="$dir is now on another branch"
+      PRUNE_MOVED+=("$name")
     else
-      printf '  %-50s in use by %s, keeping\n' "$name" "$path"
+      reason="in use by $dir, keeping"
     fi
+    printf '  %-50s %s\n' "$name" "$reason" >&2
   done
+}
+
+# Prints the resources of the environments given
+prune_show() {
+  local name
+  for name in "$@"; do
+    docker container ls -a --filter "label=com.docker.compose.project=$name" --format '  container {{.Names}}'
+    docker volume ls --filter "label=com.docker.compose.project=$name" --format '  volume    {{.Name}}'
+    docker network ls --filter "label=com.docker.compose.project=$name" --format '  network   {{.Name}}'
+  done >&2
+}
+
+# Run by bin/de up: removes this repository's environments whose checkout or
+# branch is gone, so they don't hold on to a network (Docker runs out of
+# address pools) and data. Only warns about the ones whose checkout is on
+# another branch now, as switching back would want their data.
+prune_auto() {
+  local name
+  prune_find 2>/dev/null
+  for name in ${PRUNE_GONE[@]+"${PRUNE_GONE[@]}"}; do
+    log "Removing $name, its checkout or branch is gone"
+    env_destroy "$name"
+  done
+  for name in ${PRUNE_MOVED[@]+"${PRUNE_MOVED[@]}"}; do
+    warn "$name is left from a branch its checkout ($(env_label "$name" dev.env.path)) is no longer on, remove it with bin/de prune"
+  done
+}
+
+cmd_prune() {
+  local yes=false scope="" arg name answer orphans
+  for arg in "$@"; do
+    case "$arg" in
+      --yes | -y) yes=true ;;
+      --all) scope=all ;;
+      *) die "usage: bin/de prune [--all] [--yes]" ;;
+    esac
+  done
+
+  if [ "$scope" = all ]; then
+    log "Looking for ephemeral environments of every repository"
+  else
+    log "Looking for ephemeral environments of $ENV_GIT_COMMON_DIR"
+  fi
+  prune_find "$scope"
+  orphans=(${PRUNE_GONE[@]+"${PRUNE_GONE[@]}"} ${PRUNE_MOVED[@]+"${PRUNE_MOVED[@]}"})
 
   if [ "${#orphans[@]}" -eq 0 ]; then
     log "Nothing to prune"
     return
   fi
 
-  echo
+  echo >&2
   log "These resources will be removed:"
-  for name in "${orphans[@]}"; do
-    docker container ls -a --filter "label=com.docker.compose.project=$name" --format '  container {{.Names}}'
-    docker volume ls --filter "label=com.docker.compose.project=$name" --format '  volume    {{.Name}}'
-    docker network ls --filter "label=com.docker.compose.project=$name" --format '  network   {{.Name}}'
-  done
+  prune_show "${orphans[@]}"
 
   if ! $yes; then
     [ -t 0 ] || die "pass --yes to prune without a terminal"
@@ -1388,6 +1437,8 @@ if [ -n "$DE_TEMPLATE" ]; then
     help | -h | --help) usage_source; exit ;;
     init | update) cmd_init "$@"; exit ;;
     upgrade) cmd_upgrade "$@"; exit ;;
+    # Every repository's, from anywhere
+    prune) if [[ " $* " == *" --all "* ]]; then cmd_prune "$@"; exit; fi ;;
   esac
   # `code <folder>`, `db <folder>` or `site <folder>` (Orca's "Open in" runs
   # it from /, adding the worktree's path) is for the checkout that folder is

@@ -129,7 +129,7 @@ e.g. `postgres.myapp-fix-login.orb.local:5432`, and the app of `myapp` as
 | `bin/de start` | `bin/de code`, then `bin/de procs` |
 | `bin/de code [checkout]` | Open a checkout in VS Code inside its devcontainer, starting the environment first if needed. Takes a branch, environment name, worktree folder name or a path in it. `CODE=cursor` for another editor |
 | `bin/de down` | Ephemeral: remove it with its data. Persistent: stop it, keeping the data (`--destroy-persistent` deletes it after typing the name) |
-| `bin/de prune` | Remove ephemeral environments whose worktree or branch is gone (`--yes` skips the prompt) |
+| `bin/de prune` | Remove ephemeral environments whose worktree or branch is gone, or whose checkout is on another branch now. `bin/de up` removes the first kind itself, and warns about the second, as switching back would want its data. `--all` for every repository's, also as `de prune --all` from anywhere. `--yes` skips the prompt |
 | `de init [repo]` | Set up a repository (default the current one), see [Setting up a repository](#setting-up-a-repository). `--name <name>` for its `ENV_REPO`, `--force` to replace its repository specific files with the template |
 | `de update [repo]` | Update a set-up repository's `bin/de` and add new template files, keeping its name. Takes `--name` and `--force` as `init` does |
 | `de upgrade` | Update de itself, a `git pull` of the copy `de` runs from |
@@ -161,7 +161,8 @@ cd ../myapp-fix-login
 bin/de exec bin/rails test
 bin/de code              # open in VS Code
 bin/de down && cd - && git worktree remove ../myapp-fix-login
-bin/de prune             # catches anything removed without bin/de down
+bin/de prune             # catches anything removed without bin/de down,
+                         # as the next bin/de up of the repository does
 ```
 
 `git worktree add` followed by `bin/de up` works the same.
