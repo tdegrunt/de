@@ -78,8 +78,9 @@ usage_commands() {
                      (OrbStack's domain), at SITE_SUBDOMAIN from env.conf
                      unless one is given: in Orca's browser in an Orca
                      terminal, else (or with --external) the default
-                     browser. --print prints it. --close then closes the
-                     Orca terminal tab it ran in, as for a quick command.
+                     browser, through rex open in a Rex terminal. --print
+                     prints it. --close then closes the Orca terminal tab
+                     or Rex pane it ran in, as for a quick command.
   db [--print] [<database>]
                      Open the development database, as config/database.yml
                      (read by bin/rails in the container) connects to it, at
@@ -91,9 +92,9 @@ usage_commands() {
   procs [--here] [<mprocs options>]
                      Run the processes from Procfile.dev in mprocs (dekit
                      mprocs, else mprocs) on this machine, each through
-                     bin/de exec, starting the environment first if needed. In an Orca terminal in a
-                     new tab of this checkout's worktree, "procs", unless
-                     --here.
+                     bin/de exec, starting the environment first if needed.
+                     In an Orca or Rex terminal in a new tab "procs" in
+                     this checkout, unless --here.
   start [<mprocs options>]
                      bin/de code, then bin/de procs.
   code [<checkout>]  Open a checkout in VS Code inside its devcontainer,
@@ -104,6 +105,12 @@ usage_commands() {
                      Remove an ephemeral environment with its data. A
                      persistent one is only stopped, unless
                      --destroy-persistent is given and its name confirmed.
+  rm [<checkout>] [--force]
+                     Remove a worktree and its ephemeral environment with
+                     its data, default this one. Takes what code takes. The
+                     branch is kept. Refuses the main checkout and a
+                     persistent environment's, and a worktree with
+                     uncommitted changes unless --force, which loses them.
   prune [--all] [--yes]
                      Remove ephemeral environments whose worktree or branch
                      is gone, or whose checkout is on another branch now
@@ -159,6 +166,11 @@ Commands:
                      setup, like init but only where it's set up already.
   upgrade            Update this copy of de with a git pull. Then run de
                      update in a repository to update its bin/de.
+  skill [--remove]   Link de's skill for coding agents, which tells them to
+                     run commands through bin/de exec, into
+                     ~/.claude/skills (CLAUDE_CONFIG_DIR's) and, with Codex
+                     or ~/.agents, ~/.agents/skills. A link, so de upgrade
+                     updates it. --remove removes the links.
   help               Show this help.
 
 Run by the current checkout's bin/de (see bin/de help there):
@@ -700,6 +712,8 @@ cmd_init() {
     printf '%s\n' "$entry" >> "$target/.gitignore"
   done
 
+  agents_write "$target"
+
   if [ "$command" = update ]; then
     log "Done, review the changes in $target and commit them"
     return
@@ -715,11 +729,134 @@ Done. Review the repository specific files for $repo, then start it:
   .devcontainer/devcontainer.json   features, keep ./de-host and the mounts
   .worktreeinclude                  ignored files new worktrees need
   orca.yaml                         Orca's worktree hooks
+  AGENTS.md, CLAUDE.md              the de section tells agents to use bin/de exec
 
   cd $target && bin/de up
 
 Run de update there later to update its bin/de.
 EOF
+}
+
+# The section de init and de update keep in a repository's AGENTS.md and
+# CLAUDE.md, between these lines. Instructions every agent loads, as an agent
+# may not load the de skill (de skill) by itself.
+AGENTS_BEGIN='<!-- de -->'
+AGENTS_END='<!-- /de -->'
+
+# Prints the section for the repository at $1
+agents_section() {
+  printf '%s
+' "$AGENTS_BEGIN"
+  cat <<'EOF'
+<!-- Written by de init and de update: change it in the de repository -->
+## Development environment
+
+Every checkout of this repository, the main one and each git worktree, has
+its own devcontainer, managed by `bin/de` (see `bin/de help` and the de
+skill). On the host, run tests and every other app command through
+`bin/de exec`, never with the host's Ruby, Node, bundler or database, e.g.
+`bin/de exec bin/rails test`. If the environment isn't running, start it with
+`bin/de up`. Make a worktree with its environment with `bin/de new <branch>`,
+remove both with `bin/de rm`. Inside the devcontainer itself, run commands
+directly.
+EOF
+  if [ -d "$1/test/dummy" ]; then
+    cat <<'EOF'
+
+This is a Rails engine: run database commands from the repository root, not
+from `test/dummy`, as only there does Rails include the engine's migrations.
+EOF
+  fi
+  printf '%s
+' "$AGENTS_END"
+}
+
+# Adds the section to the repository's AGENTS.md and CLAUDE.md, or updates it
+# there. A CLAUDE.md that is AGENTS.md (a link) or imports it (@AGENTS.md)
+# gets it through AGENTS.md. With neither file, writes an AGENTS.md with it
+# and a CLAUDE.md that imports it, for Claude Code.
+agents_write() {
+  local target="$1" file section updated found=false
+  section="$(mktemp -t de-agents)"
+  agents_section "$target" > "$section"
+  for file in AGENTS.md CLAUDE.md; do
+    [ -f "$target/$file" ] || continue
+    found=true
+    if [ "$file" = CLAUDE.md ] && [ -f "$target/AGENTS.md" ] &&
+      { [ "$target/CLAUDE.md" -ef "$target/AGENTS.md" ] || grep -qx '@AGENTS.md' "$target/CLAUDE.md"; }; then
+      continue
+    fi
+    if grep -qxF "$AGENTS_BEGIN" "$target/$file"; then
+      updated="$(mktemp -t de-agents)"
+      awk -v begin="$AGENTS_BEGIN" -v end="$AGENTS_END" -v section="$section" '
+        $0 == begin { while ((getline line < section) > 0) print line; skip = 1; next }
+        skip && $0 == end { skip = 0; next }
+        !skip' "$target/$file" > "$updated"
+      if cmp -s "$updated" "$target/$file"; then
+        printf '  %-36s up to date
+' "$file" >&2
+      else
+        log "Updating the de section of $file"
+        cat "$updated" > "$target/$file"
+      fi
+      rm -f "$updated"
+    else
+      log "Adding the de section to $file"
+      # Not onto the last line when the file doesn't end in a newline
+      [ ! -s "$target/$file" ] || [ -z "$(tail -c1 "$target/$file")" ] || echo >> "$target/$file"
+      { [ ! -s "$target/$file" ] || echo; cat "$section"; } >> "$target/$file"
+    fi
+  done
+  if ! $found; then
+    log "Writing AGENTS.md with the de section, and CLAUDE.md importing it"
+    { printf '# Agents
+
+'; cat "$section"; } > "$target/AGENTS.md"
+    printf '@AGENTS.md
+' > "$target/CLAUDE.md"
+  fi
+  rm -f "$section"
+}
+
+# Links the de repository's skill for coding agents into the folders they
+# load skills from: Claude Code's, and ~/.agents/skills (Codex and others)
+# when that's in use. A link, so it follows de upgrade. Replaces a link
+# that is there already, e.g. to another copy of de, never a folder.
+cmd_skill() {
+  local remove=false arg dir link src="$DE_ROOT/skills/de" dirs=()
+  for arg in "$@"; do
+    case "$arg" in
+      --remove) remove=true ;;
+      *) die "usage: de skill [--remove]" ;;
+    esac
+  done
+  [ -f "$src/SKILL.md" ] || die "$src/SKILL.md is missing"
+  dirs=("${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills")
+  if [ -d "$HOME/.agents" ] || [ -d "$HOME/.codex" ]; then
+    dirs+=("$HOME/.agents/skills")
+  fi
+  for dir in "${dirs[@]}"; do
+    link="$dir/de"
+    if $remove; then
+      if [ -L "$link" ] && [ "$(readlink "$link")" = "$src" ]; then
+        run rm "$link"
+      elif [ -e "$link" ] || [ -L "$link" ]; then
+        warn "$link isn't de's skill from $DE_ROOT, kept"
+      fi
+      continue
+    fi
+    if [ -L "$link" ] && [ "$(readlink "$link")" = "$src" ]; then
+      printf '  %-36s up to date
+' "$link" >&2
+      continue
+    fi
+    if [ -e "$link" ] && [ ! -L "$link" ]; then
+      warn "$link exists and isn't a link, kept: remove it to use de's skill"
+      continue
+    fi
+    run mkdir -p "$dir"
+    run ln -sfn "$src" "$link"
+  done
 }
 
 # Pulls the de repository, as install.sh does when it's already installed.
@@ -737,6 +874,8 @@ cmd_upgrade() {
     return
   fi
   git -C "$DE_ROOT" log --oneline --no-decorate "$before..$after" >&2
+  # The updated de's, which may know more
+  "$DE_ROOT/bin/de" skill
   log "Updated, run de update in a repository to update its bin/de"
 }
 
@@ -864,7 +1003,7 @@ Worktree $folder is ready:
   cd $folder
   bin/de exec bin/rails test
   bin/de code               # open in VS Code
-  bin/de down               # when done, then: git worktree remove $folder
+  bin/de rm                 # when done: removes the environment and the worktree
 EOF
 }
 
@@ -1046,11 +1185,19 @@ orca_cli() {
   fi
 }
 
+# Succeeds when running in a Rex terminal, which sets REX_BLOCK to its pane,
+# with the rex CLI at hand
+in_rex() {
+  [ -n "${REX_BLOCK:-}" ] && command -v rex >/dev/null 2>&1
+}
+
 # Opens the app at OrbStack's domain for its container, over https. In an
 # Orca terminal (orca_cli) in Orca's browser, as a tab of this
-# checkout's worktree; else, or with --external, in the default browser.
-# --close closes the Orca terminal tab it ran in (ORCA_TERMINAL_HANDLE) once
-# the site is open, for a quick command, whose tab stays after an exit.
+# checkout's worktree; else, or with --external, in the default browser: in
+# a Rex terminal through rex open, the browser of the computer the Rex app
+# runs on. --close closes the Orca terminal tab (ORCA_TERMINAL_HANDLE) or
+# Rex pane (REX_BLOCK) it ran in once the site is open, for a quick command,
+# whose tab stays after an exit.
 cmd_site() {
   local print=false external=false close=false subdomain="${SITE_SUBDOMAIN:-}" url orca
   while [ "$#" -gt 0 ]; do
@@ -1073,6 +1220,8 @@ cmd_site() {
 
   if ! $external && orca="$(orca_cli)" && "$orca" tab create --url "$url" --worktree "path:$ENV_PATH" --json >/dev/null; then
     log "Opened $url in Orca"
+  elif in_rex && rex open "$url"; then
+    log "Opened $url through Rex"
   elif command -v open >/dev/null; then
     open "$url"
     log "Opened $url"
@@ -1086,6 +1235,8 @@ cmd_site() {
 
   if $close && [ -n "${ORCA_TERMINAL_HANDLE:-}" ] && orca="$(orca_cli)"; then
     "$orca" terminal close --terminal "$ORCA_TERMINAL_HANDLE" --tab --json >/dev/null
+  elif $close && in_rex; then
+    rex block close "$REX_BLOCK" >/dev/null
   fi
 }
 
@@ -1201,6 +1352,14 @@ procs_in_orca_tab() {
     --command "$command" --focus --json >/dev/null
 }
 
+# In a Rex terminal (in_rex), opens a tab "procs" in this session, in this
+# checkout, that runs bin/de procs --here with the same mprocs options. Fails
+# when Rex can't, so the caller runs it here instead.
+procs_in_rex_tab() {
+  in_rex || return 1
+  rex window new procs -c "$ENV_PATH" --json -- "$ENV_PATH/bin/de" procs --here "$@" >/dev/null
+}
+
 # mprocs gives every process its own terminal, which bin/de exec passes on
 # into the container. Stopping a process types Ctrl-C into that terminal:
 # a signal would only stop bin/de exec here, and leave the process running
@@ -1231,6 +1390,12 @@ cmd_procs() {
       return
     fi
     warn "Orca couldn't open a terminal tab, running $procfile here"
+  elif ! $here && in_rex; then
+    if procs_in_rex_tab "$@"; then
+      log "Running $procfile in mprocs in Rex's tab procs"
+      return
+    fi
+    warn "Rex couldn't open a tab, running $procfile here"
   fi
 
   # mprocs reads a config as YAML or JSON by its extension
@@ -1321,6 +1486,57 @@ cmd_down() {
   env_compose down --volumes --remove-orphans
   env_destroy "$ENV_NAME"
   log "Removed $ENV_NAME"
+}
+
+# Removes a worktree and its ephemeral environment, as Orca's archive hook
+# (bin/de down) and its removal of the worktree do together. The branch stays,
+# with its commits. The environment goes first, so nothing in the container
+# writes into the folder while it's removed.
+cmd_rm() {
+  local target="$ENV_PATH" force=false given="" arg name branch other cwd git_args=()
+  local usage_line="usage: bin/de rm [branch | environment | folder | path] [--force]"
+  # Before the folder is gone, pwd can't tell any more
+  cwd="$(pwd -P)"
+  for arg in "$@"; do
+    case "$arg" in
+      --force) force=true; git_args=(--force) ;;
+      -*) die "$usage_line" ;;
+      *) [ -z "$given" ] || die "$usage_line"; given="$arg" ;;
+    esac
+  done
+  if [ -n "$given" ]; then
+    target="$(checkout_for "$given")"
+    if [ -z "$target" ]; then
+      warn "no checkout of $ENV_REPO matches $given, these exist:"
+      checkouts_print
+      die "nothing removed"
+    fi
+  fi
+
+  [ "$target" != "$ENV_MAIN_CHECKOUT" ] || die "$target is the main checkout, bin/de rm only removes worktrees"
+  branch="$(git -C "$target" symbolic-ref --short -q HEAD || true)"
+  name="$(env_name_for "$target")"
+  if { [ -n "$branch" ] && env_is_persistent_branch "$branch"; } || env_is_persistent "$name"; then
+    die "$name is persistent, its data is kept: stop it with bin/de down there, then remove the worktree with git worktree remove $target"
+  fi
+  other="$(env_label "$name" dev.env.path)"
+  if [ -n "$other" ] && [ "$other" != "$target" ]; then
+    die "$name belongs to $other, not $target, nothing removed"
+  fi
+  if ! $force && [ -n "$(git -C "$target" status --porcelain)" ]; then
+    git -C "$target" status --short >&2
+    die "$target has uncommitted changes, commit or stash them first, or pass --force to lose them"
+  fi
+
+  log "Removing ephemeral environment $name"
+  env_destroy "$name"
+  log "Removing worktree $target"
+  run git -C "$ENV_MAIN_CHECKOUT" worktree remove ${git_args[@]+"${git_args[@]}"} "$target"
+  log "Removed $target${branch:+, branch $branch is kept (git branch -d $branch to delete it)}"
+
+  case "$cwd/" in
+    "$target/"*) warn "this shell is still in the removed folder: cd $ENV_MAIN_CHECKOUT" ;;
+  esac
 }
 
 # Finds the ephemeral environments of this repository (or with all, of every
@@ -1437,6 +1653,7 @@ if [ -n "$DE_TEMPLATE" ]; then
     help | -h | --help) usage_source; exit ;;
     init | update) cmd_init "$@"; exit ;;
     upgrade) cmd_upgrade "$@"; exit ;;
+    skill) cmd_skill "$@"; exit ;;
     # Every repository's, from anywhere
     prune) if [[ " $* " == *" --all "* ]]; then cmd_prune "$@"; exit; fi ;;
   esac
@@ -1457,8 +1674,8 @@ fi
 
 case "$command" in
   help | -h | --help) usage; exit ;;
-  initialize | new | up | exec | kamal | status | site | db | procs | start | code | down | prune) ;;
-  init | update | upgrade) die "run de $command from the de repository, which bin/de comes from" ;;
+  initialize | new | up | exec | kamal | status | site | db | procs | start | code | down | rm | prune) ;;
+  init | update | upgrade | skill) die "run de $command from the de repository, which bin/de comes from" ;;
   *) usage >&2; die "unknown command: $command" ;;
 esac
 

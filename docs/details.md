@@ -77,6 +77,12 @@ de init ~/code/myapp    # or `de init` from inside it
   `docker-compose.yml` and `postStart.sh`, then remove them.
 - `.devcontainer/.env`, `.devcontainer/de-host/` and `mise.local.toml` are
   added to its `.gitignore`.
+- A section for coding agents, between `<!-- de -->` and `<!-- /de -->`, is
+  added to its `AGENTS.md` and `CLAUDE.md`, or updated there: run commands
+  through `bin/de exec`, make and remove worktrees with `bin/de new` and
+  `bin/de rm`. Without either file, it writes an `AGENTS.md` with it and a
+  `CLAUDE.md` that imports it (`@AGENTS.md`). Write your own instructions
+  outside the markers, as `de update` replaces what's between them.
 
 Then adapt, commit, and `bin/de up`:
 
@@ -123,12 +129,13 @@ e.g. `postgres.myapp-fix-login.orb.local:5432`, and the app of `myapp` as
 | `bin/de exec <cmd>` | Run a command in it, in the same directory relative to the checkout, e.g. `bin/de exec bin/rails test` |
 | `bin/de kamal <args>` | Run Kamal in its devcontainer from the checkout root (`bin/kamal`, else the Gemfile's with `bundle exec`, else `kamal` on its PATH) with `DOCKER_CONFIG` at `~/.docker-kamal` (in the container), whose `config.json` stores Kamal's registry logins itself: the credential helper VS Code's Dev Containers puts in `~/.docker/config.json` only works while VS Code is attached, so `docker login` fails in other terminals. Its `buildx` and `contexts` link to `~/.docker`'s, so Kamal's builders stay the same |
 | `bin/de status` | Name, kind, containers, health and URLs |
-| `bin/de site [subdomain]` | Open the app at `https://[<subdomain>.]app.<env>.orb.local`, at `SITE_SUBDOMAIN` from `env.conf` unless one is given: in Orca's browser from an Orca terminal, else (or with `--external`) the default browser. `--print` prints the URL |
+| `bin/de site [subdomain]` | Open the app at `https://[<subdomain>.]app.<env>.orb.local`, at `SITE_SUBDOMAIN` from `env.conf` unless one is given: in Orca's browser from an Orca terminal, else (or with `--external`) the default browser, through `rex open` from a Rex terminal. `--print` prints the URL, `--close` closes the Orca tab or Rex pane it ran in |
 | `bin/de db [database]` | Open the development database in the Mac's app for `postgresql://` or `mysql://` URLs, e.g. TablePlus, e.g. `postgresql://postgres:postgres@postgres.myapp.orb.local/myapp_development`. The connection comes from `config/database.yml`, read by `bin/rails` in the container, so ERB and `DATABASE_URL` count; its host, a service like `postgres`, becomes OrbStack's domain for it. Each environment gets a color of its own (`statusColor`), the same every time. `[database]` for another one than primary, `--print` prints the URL |
-| `bin/de procs` | Run the processes from `Procfile.dev` in [dekit](https://dekit.run)'s mprocs on the Mac, each through `bin/de exec`, starting the environment first if needed. Stopping a process types Ctrl-C into it, so it stops in the container too. Other options go to mprocs. Needs [dekit](https://dekit.run) (`brew install dekit`), the next version of mprocs, or mprocs itself |
+| `bin/de procs` | Run the processes from `Procfile.dev` in [dekit](https://dekit.run)'s mprocs on the Mac, each through `bin/de exec`, starting the environment first if needed. From an Orca or Rex terminal it opens a tab `procs` for it in this checkout, `--here` runs it in the terminal itself. Stopping a process types Ctrl-C into it, so it stops in the container too. Other options go to mprocs. Needs [dekit](https://dekit.run) (`brew install dekit`), the next version of mprocs, or mprocs itself |
 | `bin/de start` | `bin/de code`, then `bin/de procs` |
 | `bin/de code [checkout]` | Open a checkout in VS Code inside its devcontainer, starting the environment first if needed. Takes a branch, environment name, worktree folder name or a path in it. `CODE=cursor` for another editor |
 | `bin/de down` | Ephemeral: remove it with its data. Persistent: stop it, keeping the data (`--destroy-persistent` deletes it after typing the name) |
+| `bin/de rm [checkout]` | Remove a worktree and its ephemeral environment with its data: this one, or the checkout a branch, environment name, worktree folder name or path names, as for `code`. The branch is kept. Refuses the main checkout and a persistent environment's worktree, and one with uncommitted changes unless `--force`, which loses them |
 | `bin/de prune` | Remove ephemeral environments whose worktree or branch is gone, or whose checkout is on another branch now. `bin/de up` removes the first kind itself, and warns about the second, as switching back would want its data. `--all` for every repository's, also as `de prune --all` from anywhere. `--yes` skips the prompt |
 | `de init [repo]` | Set up a repository (default the current one), see [Setting up a repository](#setting-up-a-repository). `--name <name>` for its `ENV_REPO`, `--force` to replace its repository specific files with the template |
 | `de update [repo]` | Update a set-up repository's `bin/de` and add new template files, keeping its name. Takes `--name` and `--force` as `init` does |
@@ -160,12 +167,34 @@ bin/de new fix-login     # git worktree add ../myapp-fix-login + bin/de up
 cd ../myapp-fix-login
 bin/de exec bin/rails test
 bin/de code              # open in VS Code
-bin/de down && cd - && git worktree remove ../myapp-fix-login
-bin/de prune             # catches anything removed without bin/de down,
+bin/de rm                # removes the environment, then the worktree
+cd -
+bin/de prune             # catches anything removed without bin/de rm,
                          # as the next bin/de up of the repository does
 ```
 
-`git worktree add` followed by `bin/de up` works the same.
+`git worktree add` followed by `bin/de up` works the same, and so does
+`bin/de down` followed by `git worktree remove`.
+
+### Orca and Rex
+
+[Orca](https://www.onorca.dev) makes the worktrees itself and runs the hooks
+in `orca.yaml`: `bin/de up` when it creates one, `bin/de down` before it
+removes one. [Rex](https://www.superlogical.com/rex) is a terminal without
+worktrees of its own, so use `bin/de new` and `bin/de rm` there, e.g. with a
+shell function that opens a Rex session for the new worktree:
+
+```sh
+wt() {
+  local repo dir
+  repo="$(git rev-parse --show-toplevel)" || return
+  dir="$(dirname "$repo")/$(basename "$repo")-${1//\//-}"
+  "$repo/bin/de" new "$1" "$dir" && rex new "$(basename "$repo")-$1" -c "$dir" -- claude
+}
+```
+
+In either, `bin/de procs` opens a tab of its own and `bin/de site --close`
+closes the tab or pane it ran in.
 
 ### Copying data
 
@@ -200,6 +229,21 @@ the worktree's path, and `de code <path>` opens the checkout that path is in.
 
 The same works for the database: an Open In entry running `de db` opens the
 worktree's database, e.g. in TablePlus or TablePro.
+
+## Coding agents
+
+The section `de init` and `de update` keep in `AGENTS.md` and `CLAUDE.md`
+(see [Setting up a repository](#setting-up-a-repository)) is short and always
+loaded. The rest is in de's skill, [skills/de/SKILL.md](../skills/de/SKILL.md),
+which agents load when they work in a repository with `bin/de`. `de skill`
+links it into `~/.claude/skills` (or `$CLAUDE_CONFIG_DIR/skills`) and, when
+`~/.agents` or `~/.codex` exists, `~/.agents/skills`, for Codex and other
+agents. The installer runs it, and `de upgrade` again. Being links, they
+follow de's updates. `de skill --remove` removes them.
+
+Agents running inside a devcontainer don't get the skill, as the container's
+`~/.claude` is its own (see [Your own tools](#your-own-tools)). There they run
+commands directly, as the section says.
 
 ## Local files and secrets
 

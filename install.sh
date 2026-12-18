@@ -1,7 +1,8 @@
 #!/bin/sh
 # Installs or updates de: clones this repository to DE_HOME (default
 # ~/.local/share/de), or pulls it when it's already there, and links its
-# bin/de to ~/.local/bin/de. Arguments are passed on to de, e.g. to set up
+# bin/de to ~/.local/bin/de, and its skill for coding agents (de skill).
+# Arguments are passed on to de, e.g. to set up
 # the repository you're in:
 #
 #   curl -fsSL https://raw.githubusercontent.com/tdegrunt/de/main/install.sh | sh -s -- init
@@ -36,6 +37,9 @@ case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) printf '\033[1;33mwarning:\033[0m %s is not on your PATH\n' "$BIN_DIR" >&2 ;;
 esac
+
+# The skill that tells coding agents to run commands through bin/de exec
+"$DE_HOME/bin/de" skill
 
 if [ "$#" -gt 0 ]; then
   exec "$DE_HOME/bin/de" "$@"
